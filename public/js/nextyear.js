@@ -1,6 +1,6 @@
 // Next year's envelopes: plan numbers, label names and who drops off, then print labels and the
 // envelope-company spreadsheet — all without changing this year's records or statements.
-import { html, raw, $, $$, fmtDate, toast, confirmBox, selectField, field } from './ui.js';
+import { html, raw, $, $$, fmtDate, toast, confirmBox, selectField, field, modal } from './ui.js';
 import { get, post, put, cache } from './api.js';
 import { toCsv, saveFile } from './csv.js';
 import { go } from './app.js';
@@ -8,11 +8,12 @@ import { contributorModal } from './people.js';
 
 const gone = s => s === 'deceased' || s === 'inactive';
 const fullName = (first, last) => [first, last].filter(Boolean).join(' ');
-const labelName = r => r.upcoming_name || r.display_name;
+// The name next year's envelopes will carry: a typed label name, else who will be on the envelope.
+const labelName = r => r.next_name || r.upcoming_name || r.display_name;
 
 // What Steward thinks should change for each giver, based on membership records and giving.
 function suggestionFor(r, sinceYear) {
-  if (r.upcoming_skip || r.is_other_giver) return null;
+  if (r.upcoming_skip || r.is_other_giver || r.upcoming_people || r.upcoming_name) return null;
   const has2 = !!r.p2_first;
   const why = (s, d) => (s === 'deceased' ? `died${d ? ` ${fmtDate(d)}` : ''}` : 'inactive');
   if (gone(r.p1_status) && (!has2 || gone(r.p2_status))) {
@@ -21,8 +22,9 @@ function suggestionFor(r, sinceYear) {
   if (has2 && (gone(r.p1_status) || gone(r.p2_status))) {
     const [goneFirst, status, death] = gone(r.p1_status) ? [r.p1_first, r.p1_status, r.p1_death] : [r.p2_first, r.p2_status, r.p2_death];
     const survivor = gone(r.p1_status) ? fullName(r.p2_first, r.p2_last) : fullName(r.p1_first, r.p1_last);
-    if (labelName(r) === survivor) return null;
-    return { kind: 'rename', text: `${goneFirst} ${why(status, death)}`, name: survivor, change: { upcoming_name: survivor } };
+    const survivorId = gone(r.p1_status) ? r.joint_person_id : r.person_id;
+    return { kind: 'rename', text: `${goneFirst} ${why(status, death)}`, name: survivor,
+      change: { upcoming_people: true, upcoming_person_id: survivorId, upcoming_joint_person_id: null } };
   }
   if (!r.last_gift || r.last_gift < `${sinceYear}-01-01`) {
     return { kind: 'quiet', text: r.last_gift ? `No gifts since ${r.last_gift.slice(0, 4)}` : 'Has never given', change: { upcoming_skip: true } };
@@ -43,7 +45,7 @@ export async function nextYear() {
   const suggTable = list => html`<div class="tablewrap"><table><tbody>${list.map(([id, s]) => {
     const r = rows.find(x => x.id === id);
     return html`<tr><td><strong>#${r.envelope_no ?? '—'}</strong> ${r.display_name}<br><span class="small muted">${s.text}</span></td>
-      <td>${s.kind === 'rename' ? html`Print as <strong>${s.name}</strong>` : 'Stop envelopes'}</td>
+      <td>${s.kind === 'rename' ? html`Envelope becomes <strong>${s.name}</strong>` : 'Stop envelopes'}</td>
       <td class="num"><button type="button" data-apply="${id}">Apply</button></td></tr>`;
   })}</tbody></table></div>`;
   const getting = rows.filter(r => !r.upcoming_skip && r.active);
@@ -58,7 +60,7 @@ export async function nextYear() {
       <div class="stat"><div class="v">${getting.length}</div><div class="l">Getting envelopes</div></div>
       <div class="stat"><div class="v">${numbered.length}</div><div class="l">Have a number</div></div>
       <div class="stat"><div class="v">${rows.filter(r => r.upcoming_skip).length}</div><div class="l">Stopping</div></div>
-      <div class="stat"><div class="v">${rows.filter(r => r.upcoming_name && !r.upcoming_skip).length}</div><div class="l">New name on label</div></div>
+      <div class="stat"><div class="v">${rows.filter(r => (r.upcoming_name || r.upcoming_people) && !r.upcoming_skip).length}</div><div class="l">Changing name or people</div></div>
     </div>
 
     ${strong.length ? html`<div class="panel"><h2>From membership changes</h2>
@@ -99,11 +101,15 @@ export async function nextYear() {
       && (!t || r.display_name.toLowerCase().includes(t) || labelName(r).toLowerCase().includes(t) || String(r.envelope_no ?? '').startsWith(t) || String(r.upcoming_envelope_no ?? '').startsWith(t)));
     $('#plan').innerHTML = list.length ? html`${list.map(r => html`<tr data-id="${r.id}" ${r.upcoming_skip ? raw('style="opacity:.55"') : ''}>
       <td class="num"><input data-f="upcoming_envelope_no" inputmode="numeric" value="${r.upcoming_envelope_no ?? ''}" style="width:5.5rem;text-align:right" ${r.upcoming_skip ? raw('disabled') : ''} aria-label="Next year's number"></td>
-      <td><input data-f="upcoming_name" value="${r.upcoming_name ?? ''}" placeholder="${r.display_name}" ${r.upcoming_skip ? raw('disabled') : ''} aria-label="Name on next year's envelopes">
+      <td><div class="row" style="flex-wrap:nowrap;gap:.4rem"><input data-f="upcoming_name" value="${r.upcoming_name ?? ''}" placeholder="${r.upcoming_people ? r.next_name : r.display_name}" ${r.upcoming_skip ? raw('disabled') : ''} aria-label="Name on next year's envelopes">
+        ${r.person_id && !r.upcoming_skip ? html`<button type="button" data-people="${r.id}" style="flex:none">People…</button>` : ''}</div>
+        ${r.upcoming_people ? html`<span class="small">Next year: <strong>${r.next_name}</strong> <span class="muted">(this year ${r.display_name})</span></span>` : ''}
+        ${!r.envelope_no && !r.upcoming_people ? html`<span class="small muted">New envelope starting next year</span>` : ''}
         ${sugg.get(r.id) ? html`<span class="small muted">${sugg.get(r.id).text}</span>` : ''}</td>
       <td class="num">${r.envelope_no ?? 'new'}</td>
       <td><label class="check" style="margin:0"><input type="checkbox" data-f="keep" ${r.upcoming_skip ? '' : raw('checked')}> ${r.upcoming_skip ? 'Stopping' : 'Yes'}</label></td></tr>`)}`
       : html`<tr><td colspan="4" class="empty">Nobody matches.</td></tr>`;
+    $$('[data-people]').forEach(b => { b.onclick = () => peopleModal(rows.find(x => String(x.id) === b.dataset.people)); });
     $$('#plan tr[data-id]').forEach(tr => {
       const r = rows.find(x => String(x.id) === tr.dataset.id);
       tr.querySelectorAll('[data-f]').forEach(inp => {
@@ -144,6 +150,58 @@ export async function nextYear() {
       city: r.city || '', state: r.state || '', zip: r.zip || '', last_year_envelope: r.envelope_no ?? '',
     }))));
   };
+}
+
+// ---------- Who is on an envelope next year ----------
+// Changes take effect at the switch, so last year's statements still show the envelope as it was.
+async function peopleModal(r) {
+  const hh = await get(`/households/${r.household_id}`);
+  const nowIds = [r.person_id, r.joint_person_id].filter(Boolean);
+  const nextIds = r.upcoming_people ? [r.upcoming_person_id, r.upcoming_joint_person_id].filter(Boolean) : nowIds;
+  // Current primary first, then the joint, then the rest of the household.
+  const order = id => (id === r.person_id ? 0 : id === r.joint_person_id ? 1 : 2);
+  const members = [...hh.people].sort((a, b) => order(a.id) - order(b.id));
+  const label = p => `${p.first_name} ${p.last_name}`;
+  modal(html`<h2>Next year: who is on envelope ${r.envelope_no ? `#${r.envelope_no}` : '(new)'}?</h2>
+    <p class="small muted">This year it stays <strong>${r.display_name}</strong>, and so do last year's statements. These changes take effect when you switch.</p>
+    <form>
+      <div class="field"><label>On this envelope next year (one or two people)</label>
+        ${members.map(p => html`<label class="check"><input type="checkbox" name="on" value="${p.id}" ${nextIds.includes(p.id) ? raw('checked') : ''}>
+          ${label(p)} ${p.status === 'deceased' ? html`<span class="pill">deceased</span>` : p.status === 'inactive' ? html`<span class="pill">inactive</span>` : ''}</label>`)}
+      </div>
+      <div id="own"></div>
+      <div class="actions">${r.upcoming_people ? html`<button type="button" data-reset>Keep as this year</button><span class="spacer"></span>` : ''}<button type="button" data-x>Cancel</button><button class="primary" type="submit">Save plan</button></div>
+    </form>`.toString(), (el, close) => {
+    const boxes = () => [...el.querySelectorAll('input[name=on]')];
+    const drawOwn = () => {
+      const on = boxes().filter(b => b.checked).map(b => Number(b.value));
+      const leaving = nowIds.filter(id => !on.includes(id)).map(id => members.find(m => m.id === id)).filter(p => p && p.status !== 'deceased');
+      el.querySelector('#own').innerHTML = leaving.length ? html`<div class="note">${leaving.map(p => html`
+        <label class="check" style="margin-bottom:.3rem"><input type="checkbox" name="own" value="${p.id}" checked> Give ${label(p)} their own envelope next year</label>
+        <div class="field" style="margin-left:1.9rem"><label for="own-${p.id}">Their number next year (optional)</label><input id="own-${p.id}" name="own-no-${p.id}" inputmode="numeric" placeholder="Fill in later" style="max-width:10rem"></div>`)}</div>`.toString() : '';
+    };
+    boxes().forEach(b => { b.onchange = () => {
+      if (boxes().filter(x => x.checked).length > 2) { b.checked = false; toast('An envelope holds at most two people.', true); return; }
+      drawOwn();
+    }; });
+    drawOwn();
+    el.querySelector('[data-x]').onclick = close;
+    el.querySelector('[data-reset]')?.addEventListener('click', async () => {
+      try { await put(`/contributors/${r.id}/next`, { upcoming_people: false }); close(); toast('Back to this year\'s people'); nextYear(); } catch (ex) { toast(ex.message, true); }
+    });
+    el.querySelector('form').onsubmit = async e => {
+      e.preventDefault();
+      const on = boxes().filter(b => b.checked).map(b => Number(b.value)).sort((a, b) => order(a) - order(b));
+      if (!on.length) return toast('Choose someone, or mark the envelope as stopping instead.', true);
+      try {
+        await put(`/contributors/${r.id}/next`, { upcoming_people: true, upcoming_person_id: on[0], upcoming_joint_person_id: on[1] ?? null });
+        for (const o of el.querySelectorAll('input[name=own]:checked')) {
+          await post('/contributors/next/own-envelope', { person_id: Number(o.value), upcoming_envelope_no: el.querySelector(`[name=own-no-${o.value}]`).value });
+        }
+        close(); toast('Plan saved'); nextYear();
+      } catch (ex) { toast(ex.message, true); }
+    };
+  });
 }
 
 // ---------- Printable box labels (Avery sheets) ----------

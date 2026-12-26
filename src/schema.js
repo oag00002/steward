@@ -222,6 +222,14 @@ ALTER TABLE contributors ADD COLUMN upcoming_skip INTEGER NOT NULL DEFAULT 0;
 -- The name as it stood when the numbers were switched, so last year's statements still read correctly.
 ALTER TABLE contributors ADD COLUMN prior_name TEXT;
 `,
+
+  // 3 — who is on each envelope next year (e.g. a widow alone, or a couple split onto two envelopes)
+  `
+-- 1 = the people on this envelope change at the switch to upcoming_person_id / upcoming_joint_person_id.
+ALTER TABLE contributors ADD COLUMN upcoming_people INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contributors ADD COLUMN upcoming_person_id INTEGER;
+ALTER TABLE contributors ADD COLUMN upcoming_joint_person_id INTEGER;
+`,
 ];
 
 export const splitStatements = sql => sql.split(/;\s*\n/).map(s => s.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean);

@@ -19,6 +19,21 @@ export async function nextOther(db) {
   return (await first(db, `SELECT MAX(COALESCE(MAX(envelope_no),0)+1, ${OTHER_ENVELOPE_START}) AS n FROM contributors WHERE envelope_no >= ${OTHER_ENVELOPE_START}`)).n;
 }
 
+const pairName = (f1, l1, f2, l2) => !f1 ? '(nobody)' : !f2 ? `${f1} ${l1}` : l1 === l2 ? `${f1} & ${f2} ${l1}` : `${f1} ${l1} & ${f2} ${l2}`;
+
+// Who may be on an envelope next year: one or two people, from the envelope's own household.
+async function checkNextPeople(db, row, up1, up2) {
+  if (!up1 && up2) { up1 = up2; up2 = null; }
+  if (!up1) throw bad("An envelope needs someone on it. To end it, mark it as stopping instead.");
+  if (up1 === up2) up2 = null;
+  const ids = [up1, up2].filter(Boolean);
+  const found = await all(db, `SELECT id, household_id FROM people WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+  if (found.length !== ids.length) throw bad('That person is not in membership.');
+  const home = (await first(db, 'SELECT household_id FROM people WHERE id = ?', row.person_id))?.household_id;
+  if (found.some(p => p.household_id !== home)) throw bad("Next year's people must be from the same household as this envelope.");
+  return { up1, up2 };
+}
+
 export function summarize(lines) {
   const byFund = {};
   let total = 0, checks = 0;
@@ -80,7 +95,8 @@ async function validateContributor(db, body, id = null) {
     if (rows.length !== 2 || rows[0].household_id !== rows[1].household_id) throw bad('A joint contributor must live in the same household.');
   }
   for (const pid of [c.person_id, c.joint_person_id].filter(Boolean)) {
-    const hit = await first(db, 'SELECT envelope_no FROM contributors WHERE (person_id = ? OR joint_person_id = ?) AND active = 1 AND id <> ?', pid, pid, id || 0);
+    const hit = await first(db, `SELECT envelope_no FROM contributors WHERE (person_id = ?1 OR joint_person_id = ?1) AND active = 1 AND id <> ?2
+      AND NOT (upcoming_people = 1 AND ?1 NOT IN (COALESCE(upcoming_person_id, 0), COALESCE(upcoming_joint_person_id, 0)))`, pid, id || 0);
     if (hit) throw bad(`That person is already on envelope ${hit.envelope_no ?? '(no number)'}.`);
   }
   let env = body.envelope_no;
@@ -166,6 +182,8 @@ export default function (r) {
   r.get('/api/contributors/next-year', 'finance', async c => {
     const rows = await all(c.db, `
       SELECT cv.id, cv.envelope_no, cv.upcoming_envelope_no, cv.display_name, cv.sort_name, cv.upcoming_name, cv.upcoming_skip, cv.household_id,
+        cv.person_id, cv.joint_person_id, cv.custom_name, cv.upcoming_people, cv.upcoming_person_id, cv.upcoming_joint_person_id,
+        u1.first_name AS u1_first, u1.last_name AS u1_last, u2.first_name AS u2_first, u2.last_name AS u2_last,
         cv.skip_renumber, cv.uses_envelopes, cv.active, cv.is_other_giver, cv.statement_method,
         cv.use_alt, cv.home_address1, cv.home_address2, cv.home_city, cv.home_state, cv.home_zip,
         cv.alt_address1, cv.alt_address2, cv.alt_city, cv.alt_state, cv.alt_zip,
@@ -175,6 +193,8 @@ export default function (r) {
       FROM contributor_view cv
       LEFT JOIN people p1 ON p1.id = cv.person_id
       LEFT JOIN people p2 ON p2.id = cv.joint_person_id
+      LEFT JOIN people u1 ON u1.id = cv.upcoming_person_id
+      LEFT JOIN people u2 ON u2.id = cv.upcoming_joint_person_id
       WHERE cv.active = 1 OR cv.upcoming_envelope_no IS NOT NULL
       ORDER BY cv.upcoming_envelope_no IS NULL, cv.upcoming_envelope_no, cv.sort_name COLLATE NOCASE`);
     for (const r of rows) {
@@ -182,6 +202,8 @@ export default function (r) {
       r.address = [a.address1, a.address2].filter(Boolean);
       r.city_line = [a.city && `${a.city},`, a.state, a.zip].filter(Boolean).join(' ');
       Object.assign(r, { city: a.city, state: a.state, zip: a.zip });
+      // The name next year's envelopes and statements will carry.
+      r.next_name = r.upcoming_name || (r.upcoming_people ? pairName(r.u1_first, r.u1_last, r.u2_first, r.u2_last) : r.display_name);
       for (const k of ['use_alt', 'home_address1', 'home_address2', 'home_city', 'home_state', 'home_zip', 'alt_address1', 'alt_address2', 'alt_city', 'alt_state', 'alt_zip']) delete r[k];
     }
     const switched = await first(c.db, `SELECT value FROM settings WHERE key = 'numbers_switched_on'`);
@@ -256,13 +278,14 @@ export default function (r) {
   });
 
   r.post('/api/contributors/clear-upcoming', 'finance', async c => {
-    await run(c.db, 'UPDATE contributors SET upcoming_envelope_no = NULL, upcoming_name = NULL, upcoming_skip = 0');
+    await run(c.db, 'UPDATE contributors SET upcoming_envelope_no = NULL, upcoming_name = NULL, upcoming_skip = 0, upcoming_people = 0, upcoming_person_id = NULL, upcoming_joint_person_id = NULL');
     await audit(c, 'envelope_clear_upcoming', '');
     return { ok: true };
   });
 
   // ---------- Next year's envelopes (planned without touching this year's records) ----------
-  // Save one giver's plan for next year. Body: any of { upcoming_envelope_no, upcoming_name, upcoming_skip }.
+  // Save one giver's plan for next year. Body: any of { upcoming_envelope_no, upcoming_name, upcoming_skip,
+  // upcoming_people, upcoming_person_id, upcoming_joint_person_id }.
   r.put('/api/contributors/:id/next', 'finance', async c => {
     const body = await c.body();
     const row = await first(c.db, 'SELECT * FROM contributors WHERE id = ?', c.params.id);
@@ -275,20 +298,69 @@ export default function (r) {
       const taken = await first(c.db, 'SELECT id FROM contributor_view WHERE upcoming_envelope_no = ? AND upcoming_skip = 0 AND id <> ?', num, row.id);
       if (taken) throw bad(`Next year's number ${num} is already planned for someone else.`);
     }
-    await run(c.db, 'UPDATE contributors SET upcoming_envelope_no = ?, upcoming_name = ?, upcoming_skip = ? WHERE id = ?', skip ? null : num, name, skip, row.id);
-    return first(c.db, 'SELECT id, upcoming_envelope_no, upcoming_name, upcoming_skip FROM contributors WHERE id = ?', row.id);
+    let people = row.upcoming_people, up1 = row.upcoming_person_id, up2 = row.upcoming_joint_person_id;
+    if ('upcoming_people' in body) {
+      people = body.upcoming_people ? 1 : 0;
+      up1 = people ? intOrNull(body.upcoming_person_id) : null;
+      up2 = people ? intOrNull(body.upcoming_joint_person_id) : null;
+      if (people) {
+        if (!row.person_id) throw bad('Other givers have no membership people to change.');
+        ({ up1, up2 } = await checkNextPeople(c.db, row, up1, up2));
+        // Same people as now: nothing changes.
+        if (up1 === row.person_id && (up2 || null) === (row.joint_person_id || null)) { people = 0; up1 = null; up2 = null; }
+      }
+    }
+    await run(c.db, `UPDATE contributors SET upcoming_envelope_no = ?, upcoming_name = ?, upcoming_skip = ?,
+      upcoming_people = ?, upcoming_person_id = ?, upcoming_joint_person_id = ? WHERE id = ?`, skip ? null : num, name, skip, people, up1, up2, row.id);
+    return first(c.db, 'SELECT id, upcoming_envelope_no, upcoming_name, upcoming_skip, upcoming_people, upcoming_person_id, upcoming_joint_person_id FROM contributors WHERE id = ?', row.id);
+  });
+
+  // Give someone their own envelope starting next year (e.g. a couple separating, or a widow's adult child).
+  // Their current envelope must already drop them next year, so last year's statements still show them together.
+  r.post('/api/contributors/next/own-envelope', 'finance', async c => {
+    const body = await c.body();
+    const pid = intOrNull(body.person_id);
+    const person = pid && await first(c.db, 'SELECT id, first_name, last_name FROM people WHERE id = ?', pid);
+    if (!person) throw bad('Choose a person.');
+    const num = intOrNull(body.upcoming_envelope_no);
+    if (num !== null && num <= 0) throw bad('Envelope numbers must be 1 or more.');
+    // Where will this person be after the switch?
+    const after = await all(c.db, `SELECT id, envelope_no FROM contributors WHERE active = 1 AND upcoming_skip = 0 AND (
+        (upcoming_people = 0 AND ?1 IN (COALESCE(person_id, 0), COALESCE(joint_person_id, 0)))
+        OR (upcoming_people = 1 AND ?1 IN (COALESCE(upcoming_person_id, 0), COALESCE(upcoming_joint_person_id, 0))))`, pid);
+    if (after.length) throw bad(`${person.first_name} ${person.last_name} will still be on envelope ${after[0].envelope_no ?? '(new)'} next year. Take them off it first.`);
+    if (num !== null) {
+      const taken = await first(c.db, 'SELECT id FROM contributors WHERE upcoming_envelope_no = ? AND upcoming_skip = 0', num);
+      if (taken) throw bad(`Next year's number ${num} is already planned for someone else.`);
+    }
+    const m = await run(c.db, `INSERT INTO contributors (envelope_no, upcoming_envelope_no, person_id, statement_method, uses_envelopes, active)
+      VALUES (NULL, ?, ?, 'mail', 1, 1)`, num, pid);
+    await audit(c, 'envelope_plan_own', `${person.first_name} ${person.last_name} next year${num ? ` #${num}` : ''}`);
+    return first(c.db, 'SELECT id, upcoming_envelope_no, person_id FROM contributors WHERE id = ?', m.last_row_id);
   });
 
   // Save many plans at once (the "apply suggestions" button). Body: { changes: [{ id, upcoming_name?, upcoming_skip? }] }
   r.post('/api/contributors/next/bulk', 'finance', async c => {
     const changes = ((await c.body()).changes || []).filter(x => Number.isInteger(x?.id)).slice(0, 5000);
     if (!changes.length) return { ok: true, count: 0 };
-    const json = JSON.stringify(changes.map(x => ({ id: x.id, name: 'upcoming_name' in x ? blank(x.upcoming_name) : undefined, skip: 'upcoming_skip' in x ? (x.upcoming_skip ? 1 : 0) : undefined })));
+    // People changes are checked one by one, like a single save.
+    for (const x of changes.filter(x => x.upcoming_people)) {
+      const row = await first(c.db, 'SELECT * FROM contributors WHERE id = ?', x.id);
+      if (!row || !row.person_id) throw bad('One of those envelopes has no membership people.');
+      const ok = await checkNextPeople(c.db, row, intOrNull(x.upcoming_person_id), intOrNull(x.upcoming_joint_person_id));
+      x.upcoming_person_id = ok.up1; x.upcoming_joint_person_id = ok.up2;
+    }
+    const json = JSON.stringify(changes.map(x => ({ id: x.id, name: 'upcoming_name' in x ? blank(x.upcoming_name) : undefined, skip: 'upcoming_skip' in x ? (x.upcoming_skip ? 1 : 0) : undefined,
+      people: x.upcoming_people ? 1 : undefined, p1: x.upcoming_people ? x.upcoming_person_id : undefined, p2: x.upcoming_people ? (x.upcoming_joint_person_id ?? 0) : undefined })));
     await batch(c.db, [
       stmt(c.db, `UPDATE contributors SET upcoming_name = (SELECT json_extract(j.value, '$.name') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = contributors.id)
         WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.name') IS NOT NULL)`, json),
       stmt(c.db, `UPDATE contributors SET upcoming_skip = (SELECT json_extract(j.value, '$.skip') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = contributors.id)
         WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.skip') IS NOT NULL)`, json),
+      stmt(c.db, `UPDATE contributors SET upcoming_people = 1,
+        upcoming_person_id = (SELECT json_extract(j.value, '$.p1') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = contributors.id),
+        upcoming_joint_person_id = NULLIF((SELECT json_extract(j.value, '$.p2') FROM json_each(?1) j WHERE json_extract(j.value, '$.id') = contributors.id), 0)
+        WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?1) WHERE json_type(value, '$.people') IS NOT NULL)`, json),
       stmt(c.db, 'UPDATE contributors SET upcoming_envelope_no = NULL WHERE upcoming_skip = 1'),
     ]);
     await audit(c, 'envelope_plan_bulk', `${changes.length} envelopes`);
@@ -307,8 +379,14 @@ export default function (r) {
     const clash = await all(c.db, `SELECT envelope_no AS n FROM contributors WHERE upcoming_envelope_no IS NULL AND upcoming_skip = 0 AND active = 1 AND envelope_no IN
       (SELECT upcoming_envelope_no FROM contributors WHERE upcoming_envelope_no IS NOT NULL AND upcoming_skip = 0)`);
     if (clash.length) throw bad(`These numbers would be used twice (a giver without a next-year number still holds them): ${clash.map(d => d.n).join(', ')}`);
+    const twice = await all(c.db, `WITH after AS (
+        SELECT id, CASE WHEN upcoming_people = 1 THEN upcoming_person_id ELSE person_id END AS pid FROM contributors WHERE active = 1 AND upcoming_skip = 0
+        UNION ALL
+        SELECT id, CASE WHEN upcoming_people = 1 THEN upcoming_joint_person_id ELSE joint_person_id END FROM contributors WHERE active = 1 AND upcoming_skip = 0)
+      SELECT p.first_name || ' ' || p.last_name AS name FROM after JOIN people p ON p.id = after.pid GROUP BY after.pid HAVING count(DISTINCT after.id) > 1`);
+    if (twice.length) throw bad(`These people would be on two envelopes next year: ${twice.map(t => t.name).join(', ')}. Take them off one in the plan.`);
     const counts = await first(c.db, `SELECT sum(upcoming_envelope_no IS NOT NULL AND upcoming_skip = 0) AS renumbered, sum(upcoming_skip) AS dropped,
-      sum(upcoming_name IS NOT NULL AND upcoming_skip = 0) AS renamed FROM contributors`);
+      sum((upcoming_name IS NOT NULL OR upcoming_people = 1) AND upcoming_skip = 0) AS renamed FROM contributors`);
     await batch(c.db, [
       // Remember everyone's name and number as they stand now.
       stmt(c.db, `UPDATE contributors SET prior_envelope_no = envelope_no,
@@ -321,6 +399,10 @@ export default function (r) {
       // New numbers (two steps so swapping numbers never collides).
       stmt(c.db, 'UPDATE contributors SET envelope_no = NULL WHERE upcoming_envelope_no IS NOT NULL'),
       stmt(c.db, 'UPDATE contributors SET envelope_no = upcoming_envelope_no, upcoming_envelope_no = NULL WHERE upcoming_envelope_no IS NOT NULL'),
+      // New people on an envelope (a survivor alone, a couple split apart). The old label name no longer fits, so it's cleared.
+      stmt(c.db, `UPDATE contributors SET person_id = upcoming_person_id, joint_person_id = upcoming_joint_person_id, custom_name = NULL
+        WHERE upcoming_people = 1 AND upcoming_skip = 0`),
+      stmt(c.db, 'UPDATE contributors SET upcoming_people = 0, upcoming_person_id = NULL, upcoming_joint_person_id = NULL'),
       // New label names become the name on the envelope and next year's statements.
       stmt(c.db, 'UPDATE contributors SET custom_name = upcoming_name, upcoming_name = NULL WHERE upcoming_name IS NOT NULL'),
       stmt(c.db, `INSERT INTO settings (key, value) VALUES ('numbers_switched_on', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, effective),

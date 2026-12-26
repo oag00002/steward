@@ -249,7 +249,7 @@ export async function yearEnd() {
   const getting = rows.filter(r => !r.upcoming_skip && r.active);
   const numbered = getting.filter(r => r.upcoming_envelope_no);
   const stopping = rows.filter(r => r.upcoming_skip).length;
-  const renamed = rows.filter(r => r.upcoming_name && !r.upcoming_skip).length;
+  const renamed = rows.filter(r => (r.upcoming_name || r.upcoming_people) && !r.upcoming_skip).length;
   const ready = numbered.length + stopping + renamed > 0;
   const switched = plan.numbers_switched_on;
   // New numbers normally start January 1 of next year; if nothing has been given yet this year, this January 1.
@@ -261,7 +261,7 @@ export async function yearEnd() {
     <p class="muted">Plan next year's envelopes whenever you like; statements and this year's counting aren't affected until you switch.</p>
 
     <div class="panel"><h2>1. Plan next year's envelopes</h2>
-      <p>${numbered.length} of ${getting.length} givers have a number for next year${stopping ? `, ${stopping} stopping` : ''}${renamed ? `, ${renamed} with a new name on the label` : ''}.</p>
+      <p>${numbered.length} of ${getting.length} givers have a number for next year${stopping ? `, ${stopping} stopping` : ''}${renamed ? `, ${renamed} changing name or people` : ''}.</p>
       <div class="row"><a class="btn primary" href="#/nextyear">Plan next year</a><a class="btn" href="#/labels">Print box labels</a></div></div>
 
     <div class="panel"><h2>2. Post every offering</h2>
@@ -275,7 +275,7 @@ export async function yearEnd() {
 
     <div class="panel"><h2>4. Switch to next year's envelopes</h2>
       ${switched ? html`<p class="small">Last switched: offerings dated from <strong>${fmtDate(switched)}</strong> use the current numbers. Earlier offerings still use the previous year's.</p>` : ''}
-      <p class="small">Applies the plan: new numbers, new label names, and stops envelopes for givers marked <em>stopping</em>. Gifts stay with each giver. Offerings dated before the start date below keep using last year's numbers, so a late December envelope still finds the right person.</p>
+      <p class="small">Applies the plan: new numbers, new label names, new people on envelopes, and stops envelopes for givers marked <em>stopping</em>. Gifts stay with each giver. Offerings dated before the start date below keep using last year's numbers, so a late December envelope still finds the right person.</p>
       <div class="fields"><div class="field"><label for="eff">New numbers start with offerings dated</label><input id="eff" type="date" value="${defaultStart}"></div></div>
       <button class="danger" id="apply" ${ready ? '' : raw('disabled')}>Switch to next year's envelopes</button></div>`;
   $('#apply').onclick = async () => {

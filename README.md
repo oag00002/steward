@@ -98,8 +98,9 @@ If a column isn't recognized, rename it in Excel and import the file again.
 Next year's envelopes are planned separately from this year's records, so there's no going back and forth.
 
 1. **Plan next year** (Settings → Year-end → Plan next year), at any time in the fall:
-   - Steward suggests label changes from membership records. When one person on a shared envelope has died, it suggests printing it under the survivor; when both have, it suggests stopping it. One button applies them all.
+   - Steward suggests changes from membership records. When one person on a shared envelope has died, it suggests taking them off so the envelope continues under the survivor; when both have, it suggests stopping it. One button applies them all.
    - Givers with no gifts in two years are listed separately, for you to decide one at a time.
+   - **People…** on any envelope sets who is on it next year: a widow alone after her husband's death, or a couple split onto two envelopes, with the second person given an envelope of their own starting next year. Last year's statements still show them together, and next year's statements go to each under their own name.
    - Click **Fill in next year's numbers**, or type numbers in yourself. Add new givers for next year with only a next-year number.
    - **Print box labels** (Avery 5160 or 5163), and download the **spreadsheet for the envelope company**.
    None of this changes this year's names, numbers or statements.

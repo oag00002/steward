@@ -3,7 +3,7 @@
 import { html, raw, $, $$, fmtDate, toast, confirmBox, selectField, field, modal } from './ui.js';
 import { get, post, put, cache } from './api.js';
 import { toCsv, saveFile } from './csv.js';
-import { go } from './app.js';
+import { go, state } from './app.js';
 import { contributorModal } from './people.js';
 
 const gone = s => s === 'deceased' || s === 'inactive';
@@ -217,6 +217,7 @@ export async function labels() {
   const sheet = SHEETS[sheetKey];
   const skip = Math.max(0, Math.min(sheet.cols * sheet.rows - 1, Number(p.get('skip')) || 0));
   const withAddress = p.get('address') === '1'; // Shepherd's Staff labels were number + name only
+  const churchName = p.get('church') === '0' ? '' : (state.settings?.church_name || '');
   const source = p.get('numbers') === 'current' ? 'current' : 'next';
   const data = await get('/contributors/next-year');
   const list = source === 'next'
@@ -234,6 +235,7 @@ export async function labels() {
     .lbl { position: absolute; box-sizing: border-box; padding: .08in .14in; overflow: hidden; font-family: system-ui, -apple-system, Arial, sans-serif; line-height: 1.2; }
     .lbl .no { float: right; font-weight: 800; font-size: ${sheet.h >= 2 ? 22 : 15}pt; margin-left: .08in; line-height: 1; }
     .lbl .nm { font-weight: 700; font-size: ${sheet.h >= 2 ? 13 : 9.5}pt; }
+    .lbl .ch { font-style: italic; font-size: ${sheet.h >= 2 ? 11 : 8.5}pt; margin-top: .02in; }
     .lbl .ad { font-size: ${sheet.h >= 2 ? 11 : 8}pt; }
     @media screen { .lbl { outline: 1px dashed #ccc; } }`;
 
@@ -255,6 +257,7 @@ export async function labels() {
         ${selectField('Label sheet', 'sheet', Object.entries(SHEETS).map(([k, s]) => [k, s.name]), sheetKey)}
         ${field('Skip labels already used on the first sheet', 'skip', String(skip), 'inputmode="numeric"')}
       </div>
+      <label class="check"><input type="checkbox" name="church" ${p.get('church') !== '0' ? raw('checked') : ''}> Church name under each name (in italics)</label>
       <label class="check"><input type="checkbox" name="address" ${withAddress ? raw('checked') : ''}> Include mailing address</label>
       <div class="row"><button class="primary" type="button" id="prt" ${list.length ? '' : raw('disabled')}>Print ${list.length} labels</button><button type="submit">Update preview</button></div>
       ${missing ? html`<p class="small" style="margin-top:.6rem">${missing} giver${missing === 1 ? ' has' : 's have'} no next-year number yet and won't print. <a href="#/nextyear?show=missing">Fix that</a></p>` : ''}
@@ -262,7 +265,7 @@ export async function labels() {
     </form>
     ${list.length ? '' : html`<div class="panel"><p class="empty">${source === 'next' ? html`Nobody has a next-year number yet. <a href="#/nextyear">Fill in next year's numbers</a> first.` : 'No active envelopes have a number.'}</p></div>`}
     <div class="tablewrap">${sheets.map(cs => html`<div class="label-sheet">${cs.map((r, i) => r ? html`<div class="lbl" style="${pos(i)}">
-      <div class="no">${r.no}</div><div class="nm">${r.label}</div>
+      <div class="no">${r.no}</div><div class="nm">${r.label}</div>${churchName ? html`<div class="ch">${churchName}</div>` : ''}
       ${withAddress ? html`<div class="ad">${r.address.map(a => html`${a}<br>`)}${r.city_line}</div>` : ''}</div>` : '')}</div>`)}</div>`;
 
   $('#prt').onclick = () => window.print();
@@ -270,6 +273,6 @@ export async function labels() {
     e.preventDefault();
     const f = e.target;
     cache.set('labelSheet', f.sheet.value);
-    go(`labels?numbers=${f.numbers.value}&sheet=${f.sheet.value}&skip=${Number(f.skip.value) || 0}&address=${f.address.checked ? 1 : 0}`);
+    go(`labels?numbers=${f.numbers.value}&sheet=${f.sheet.value}&skip=${Number(f.skip.value) || 0}&address=${f.address.checked ? 1 : 0}&church=${f.church.checked ? 1 : 0}`);
   };
 }

@@ -102,7 +102,7 @@ Next year's envelopes are planned separately from this year's records, so there'
    - Givers with no gifts in two years are listed separately, for you to decide one at a time.
    - **People…** on any envelope sets who is on it next year: a widow alone after her husband's death, or a couple split onto two envelopes, with the second person given an envelope of their own starting next year. Last year's statements still show them together, and next year's statements go to each under their own name.
    - Click **Fill in next year's numbers**, or type numbers in yourself. Add new givers for next year with only a next-year number.
-   - **Print box labels** (Avery 5160 or 5163), and download the **spreadsheet for the envelope company**.
+   - **Print box labels** (Avery 5160 or 5163; number and name, like Shepherd's Staff, with the address optional — only givers who use envelopes), and download the **spreadsheet for the envelope company**.
    None of this changes this year's names, numbers or statements.
 2. **Post every offering**, then **print statements**. Statements always use each giver's name as it stood that year, so they can be printed before or after the switch.
 3. **Switch** when the new boxes are in use, choosing the first offering date that uses the new numbers (usually January 1). Envelopes for anyone marked *stopping* are retired, and their gifts stay on record. Offerings dated before the switch date still find givers by last year's numbers, so a late December envelope counted in January goes to the right person.

@@ -144,7 +144,7 @@ export async function nextYear() {
   };
   $('#add-new').onclick = () => contributorModal({ uses_envelopes: true }, null, () => nextYear());
   $('#vendor').onclick = () => {
-    const list = rows.filter(r => !r.upcoming_skip && r.upcoming_envelope_no).sort((a, b) => a.upcoming_envelope_no - b.upcoming_envelope_no);
+    const list = rows.filter(r => !r.upcoming_skip && r.upcoming_envelope_no && r.uses_envelopes).sort((a, b) => a.upcoming_envelope_no - b.upcoming_envelope_no);
     saveFile(`envelopes-next-year-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(list.map(r => ({
       envelope: r.upcoming_envelope_no, name: labelName(r), address: r.address[0] || '', address2: r.address[1] || '',
       city: r.city || '', state: r.state || '', zip: r.zip || '', last_year_envelope: r.envelope_no ?? '',
@@ -216,11 +216,11 @@ export async function labels() {
   const sheetKey = SHEETS[p.get('sheet')] ? p.get('sheet') : (cache.get('labelSheet') || '5160');
   const sheet = SHEETS[sheetKey];
   const skip = Math.max(0, Math.min(sheet.cols * sheet.rows - 1, Number(p.get('skip')) || 0));
-  const withAddress = p.get('address') !== '0';
+  const withAddress = p.get('address') === '1'; // Shepherd's Staff labels were number + name only
   const source = p.get('numbers') === 'current' ? 'current' : 'next';
   const data = await get('/contributors/next-year');
   const list = source === 'next'
-    ? data.rows.filter(r => !r.upcoming_skip && r.upcoming_envelope_no).map(r => ({ ...r, no: r.upcoming_envelope_no, label: labelName(r) }))
+    ? data.rows.filter(r => !r.upcoming_skip && r.upcoming_envelope_no && r.uses_envelopes).map(r => ({ ...r, no: r.upcoming_envelope_no, label: labelName(r) }))
     : data.rows.filter(r => r.active && r.envelope_no && r.uses_envelopes).map(r => ({ ...r, no: r.envelope_no, label: r.display_name }));
   list.sort((a, b) => a.no - b.no);
   const missing = source === 'next' ? data.rows.filter(r => !r.upcoming_skip && r.active && !r.upcoming_envelope_no && !r.is_other_giver).length : 0;
